@@ -1,0 +1,12 @@
+pandas
+numpy
+python-dotenv
+langchain-community
+langchain-openai
+langchain-huggingface
+langchain-text-splitters
+langchain-chroma
+gradio
+transformers
+sentence-transformers
+chromadb
