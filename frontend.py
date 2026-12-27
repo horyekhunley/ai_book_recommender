@@ -1,106 +1,97 @@
-import pandas as pd
-import numpy as np
-from dotenv import load_dotenv
+"""Gradio UI for the Hybrid Semantic + BM25 Book Recommender."""
 
-from langchain_community.document_loaders import TextLoader
-from langchain_openai import OpenAIEmbeddings
-from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import CharacterTextSplitter
-from langchain_chroma import Chroma
+from __future__ import annotations
+
+from functools import lru_cache
 
 import gradio as gr
+from dotenv import load_dotenv
+
+from recommender import BookRecommender, TONE_TO_COLUMN, format_authors, load_books
+
 
 load_dotenv()
 
-books = pd.read_csv("books_with_emotions.csv")
-books["large_thumbnail"] = books["thumbnail"] + "&fife=w800"
-books["large_thumbnail"] = np.where(
-    books["large_thumbnail"].isna(),
-    "cover-not-found.jpg",
-    books["large_thumbnail"],
-)
 
-raw_documents = TextLoader("tagged_description.txt").load()
-text_splitter = CharacterTextSplitter(separator="\n", chunk_size=0, chunk_overlap=0)
-documents = text_splitter.split_documents(raw_documents)
-db_books = Chroma.from_documents(documents, HuggingFaceEmbeddings())
-
-
-def retrieve_semantic_recommendations(
-        query: str,
-        category: str = None,
-        tone: str = None,
-        initial_top_k: int = 50,
-        final_top_k: int = 16,
-) -> pd.DataFrame:
-
-    recs = db_books.similarity_search(query, k=initial_top_k)
-    books_list = [int(rec.page_content.strip('"').split()[0]) for rec in recs]
-    book_recs = books[books["isbn13"].isin(books_list)].head(initial_top_k)
-
-    if category != "All":
-        book_recs = book_recs[book_recs["simple_categories"] == category].head(final_top_k)
-    else:
-        book_recs = book_recs.head(final_top_k)
-
-    if tone == "Happy":
-        book_recs.sort_values(by="joy", ascending=False, inplace=True)
-    elif tone == "Surprising":
-        book_recs.sort_values(by="surprise", ascending=False, inplace=True)
-    elif tone == "Angry":
-        book_recs.sort_values(by="anger", ascending=False, inplace=True)
-    elif tone == "Suspenseful":
-        book_recs.sort_values(by="fear", ascending=False, inplace=True)
-    elif tone == "Sad":
-        book_recs.sort_values(by="sadness", ascending=False, inplace=True)
-
-    return book_recs
+@lru_cache(maxsize=1)
+def get_recommender() -> BookRecommender:
+    books = load_books()
+    return BookRecommender(books)
 
 
 def recommend_books(
-        query: str,
-        category: str,
-        tone: str
-):
-    recommendations = retrieve_semantic_recommendations(query, category, tone)
-    results = []
+    query: str,
+    category: str,
+    tone: str,
+    mode: str,
+    min_rating: float,
+) -> list[tuple[str, str]]:
+    recommender = get_recommender()
+    mode_key = mode.lower().split()[0]  # "hybrid", "semantic", or "keyword"
+    recommendations = recommender.recommend(
+        query,
+        category=category,
+        tone=tone,
+        mode=mode_key,  # type: ignore[arg-type]
+        min_rating=min_rating,
+    )
 
+    results: list[tuple[str, str]] = []
     for _, row in recommendations.iterrows():
-        description = row["description"]
-        truncated_desc_split = description.split()
-        truncated_description = " ".join(truncated_desc_split[:30]) + "..."
-
-        authors_split = row["authors"].split(";")
-        if len(authors_split) == 2:
-            authors_str = f"{authors_split[0]} and {authors_split[1]}"
-        elif len(authors_split) > 2:
-            authors_str = f"{', '.join(authors_split[:-1])}, and {authors_split[-1]}"
-        else:
-            authors_str = row["authors"]
-
-        caption = f"{row['title']} by {authors_str}: {truncated_description}"
+        words = str(row["description"]).split()
+        truncated = " ".join(words[:30]) + ("..." if len(words) > 30 else "")
+        authors_str = format_authors(row["authors"])
+        rating = float(row.get("average_rating", 0.0))
+        caption = f"{row['title']} by {authors_str} ({rating:.1f}★): {truncated}"
         results.append((row["large_thumbnail"], caption))
     return results
 
-categories = ["All"] + sorted(books["simple_categories"].unique())
-tones = ["All"] + ["Happy", "Surprising", "Angry", "Suspenseful", "Sad"]
 
-with gr.Blocks(theme = gr.themes.Glass()) as dashboard:
-    gr.Markdown("# Semantic book recommender")
+books_df = load_books()
+categories = ["All"] + sorted(books_df["simple_categories"].unique().tolist())
+tones = ["All"] + list(TONE_TO_COLUMN.keys())
+modes = ["Hybrid (Semantic + Keyword)", "Semantic", "Keyword"]
+
+with gr.Blocks(theme=gr.themes.Glass(), title="Semantic Book Recommender") as dashboard:
+    gr.Markdown(
+        "# Semantic Book Recommender\n"
+        "Discover books using **Hybrid Retrieval (ChromaDB + BM25 Reciprocal Rank Fusion)**, "
+        "category filtering, rating thresholds, and emotional tone ranking."
+    )
 
     with gr.Row():
-        user_query = gr.Textbox(label = "Please enter a description of a book:",
-                                placeholder = "e.g., A story about forgiveness")
-        category_dropdown = gr.Dropdown(choices = categories, label = "Select a category:", value = "All")
-        tone_dropdown = gr.Dropdown(choices = tones, label = "Select an emotional tone:", value = "All")
-        submit_button = gr.Button("Find recommendations")
+        user_query = gr.Textbox(
+            label="Describe a book you're looking for",
+            placeholder="e.g., A story about forgiveness in 1950s rural America",
+            scale=3,
+        )
+        category_dropdown = gr.Dropdown(choices=categories, label="Category", value="All", scale=1)
+        tone_dropdown = gr.Dropdown(choices=tones, label="Emotional tone", value="All", scale=1)
+
+    with gr.Row():
+        mode_radio = gr.Radio(choices=modes, label="Search mode", value=modes[0], scale=2)
+        rating_slider = gr.Slider(
+            minimum=0.0, maximum=4.5, step=0.5, value=0.0, label="Minimum rating", scale=1
+        )
+        submit_button = gr.Button("Find recommendations", variant="primary", scale=1)
+
+    gr.Examples(
+        examples=[
+            ["A story about forgiveness and family legacy", "Fiction", "Sad", "Hybrid (Semantic + Keyword)", 3.5],
+            ["Agatha Christie murder mystery in a country house", "All", "Suspenseful", "Hybrid (Semantic + Keyword)", 3.5],
+            ["Artificial intelligence and consciousness", "Nonfiction", "Surprising", "Hybrid (Semantic + Keyword)", 0.0],
+        ],
+        inputs=[user_query, category_dropdown, tone_dropdown, mode_radio, rating_slider],
+    )
 
     gr.Markdown("## Recommendations")
-    output = gr.Gallery(label = "Recommended books", columns = 8, rows = 2)
+    output = gr.Gallery(label="Recommended books", columns=4, rows=4)
 
-    submit_button.click(fn = recommend_books,
-                        inputs = [user_query, category_dropdown, tone_dropdown],
-                        outputs = output)
+    submit_button.click(
+        fn=recommend_books,
+        inputs=[user_query, category_dropdown, tone_dropdown, mode_radio, rating_slider],
+        outputs=output,
+    )
 
 
 if __name__ == "__main__":
