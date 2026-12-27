@@ -1,6 +1,19 @@
 # Semantic Book Recommender
 
-A hybrid **Semantic + BM25** book recommendation system that suggests books based on natural language queries, normalized categories, minimum ratings, and emotional tones.
+A hybrid **Semantic + BM25** book recommendation system (~5,200 books) that suggests titles based on natural language queries, normalized categories, minimum ratings, and emotional tones.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Q[User Query + Filters] --> B[BM25 Lexical Index]
+    Q --> C[ChromaDB Vector Store]
+    B --> R[Reciprocal Rank Fusion]
+    C --> R
+    R --> F[Category & Rating Filter]
+    F --> T[Emotional Tone Re-Ranking]
+    T --> G[Gradio Gallery UI]
+```
 
 ## Key Features
 
@@ -26,3 +39,13 @@ pip install pytest
 pytest -v
 python eval_recommender.py --mode keyword --top-k 10
 ```
+
+**Observed offline benchmark (`keyword` mode):** `Recall@10: 1.00`, `MRR: 0.81`.
+
+## Project Structure
+
+- `recommender.py`: Dataset normalization (`load_books`), `BM25Index`, persistent Chroma loader, and `BookRecommender` RRF ranking.
+- `frontend.py`: Gradio web UI with hybrid controls and example queries.
+- `eval_recommender.py`: Offline `Recall@K` and `MRR` evaluation script.
+- `tests/test_recommender.py`: Automated `pytest` suite.
+- `index.ipynb`, `sentiment_analysis.ipynb`: Original data preparation and emotion-classification notebooks.
