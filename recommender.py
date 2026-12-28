@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter
@@ -128,28 +129,34 @@ class BM25Index:
 
 
 def build_or_load_chroma(
-    tagged_path: Path = TAGGED_PATH,
+    books: pd.DataFrame,
     persist_dir: Path = CHROMA_DIR,
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2",
 ) -> Any:
-    """Load an existing persisted Chroma vector store or build it once from tagged descriptions."""
+    """Build a versioned collection with ISBNs stored in document metadata."""
     from langchain_chroma import Chroma
-    from langchain_community.document_loaders import TextLoader
+    from langchain_core.documents import Document
     from langchain_huggingface import HuggingFaceEmbeddings
-    from langchain_text_splitters import CharacterTextSplitter
 
+    fingerprint = hashlib.sha256(
+        (embedding_model + books[["isbn13", "search_text"]].to_csv(index=False)).encode("utf-8")
+    ).hexdigest()[:24]
     embeddings = HuggingFaceEmbeddings(model_name=embedding_model)
     persist_dir.mkdir(parents=True, exist_ok=True)
     store = Chroma(
-        collection_name="books",
+        collection_name=f"books_{fingerprint}",
         embedding_function=embeddings,
         persist_directory=str(persist_dir),
     )
-    if store._collection.count() == 0 and tagged_path.is_file():
-        raw_documents = TextLoader(str(tagged_path), encoding="utf-8").load()
-        splitter = CharacterTextSplitter(separator="\n", chunk_size=1, chunk_overlap=0)
-        documents = splitter.split_documents(raw_documents)
-        store.add_documents(documents)
+    if store._collection.count() != len(books):
+        store.reset_collection()
+        for start in range(0, len(books), 128):
+            batch = books.iloc[start:start + 128]
+            docs = [
+                Document(page_content=row.search_text, metadata={"isbn13": int(row.isbn13)})
+                for row in batch.itertuples()
+            ]
+            store.add_documents(docs, ids=[str(row.isbn13) for row in batch.itertuples()])
     return store
 
 
@@ -173,7 +180,7 @@ class BookRecommender:
     def _get_vector_store(self) -> Any:
         if self._vector_store is None:
             self._vector_store = build_or_load_chroma(
-                tagged_path=self._tagged_path,
+                books=self.books,
                 persist_dir=self._persist_dir,
             )
         return self._vector_store
@@ -182,10 +189,14 @@ class BookRecommender:
         docs = self._get_vector_store().similarity_search(query, k=top_k)
         isbns: list[int] = []
         for doc in docs:
-            token = doc.page_content.strip('"').split()[0]
+            metadata = getattr(doc, "metadata", {})
+            token = str(metadata.get("isbn13", ""))
+            if not token:
+                words = doc.page_content.strip('" ').split()
+                token = words[0] if words else ""
             if token.isdigit():
                 isbns.append(int(token))
-        return isbns
+        return list(dict.fromkeys(isbns))
 
     def recommend(
         self,
@@ -205,12 +216,30 @@ class BookRecommender:
         rrf_scores: dict[int, float] = {}
         k_rrf = 60.0
 
+        eligible = self.books
+        if category and category != "All":
+            eligible = eligible[eligible["simple_categories"] == category]
+        if min_rating > 0.0:
+            eligible = eligible[eligible["average_rating"] >= min_rating]
+        allowed = set(eligible["isbn13"])
+        if not allowed:
+            return self.books.head(0).copy()
+
         if mode in ("keyword", "hybrid"):
-            for rank, (isbn, _) in enumerate(self.bm25.search(query, top_k=initial_top_k), start=1):
+            matches = [(isbn, score) for isbn, score in self.bm25.search(
+                query, top_k=len(self.books)
+            ) if isbn in allowed][:initial_top_k]
+            for rank, (isbn, _) in enumerate(matches, start=1):
                 rrf_scores[isbn] = rrf_scores.get(isbn, 0.0) + 1.0 / (k_rrf + rank)
 
         if mode in ("semantic", "hybrid"):
-            for rank, isbn in enumerate(self._semantic_ranks(query, top_k=initial_top_k), start=1):
+            fetch_k = min(max(initial_top_k, 1), len(self.books))
+            while True:
+                matches = [isbn for isbn in self._semantic_ranks(query, fetch_k) if isbn in allowed]
+                if len(matches) >= initial_top_k or fetch_k >= len(self.books):
+                    break
+                fetch_k = min(fetch_k * 2, len(self.books))
+            for rank, isbn in enumerate(matches[:initial_top_k], start=1):
                 rrf_scores[isbn] = rrf_scores.get(isbn, 0.0) + 1.0 / (k_rrf + rank)
 
         if not rrf_scores:
@@ -225,10 +254,11 @@ class BookRecommender:
         if min_rating > 0.0:
             candidates = candidates[candidates["average_rating"] >= min_rating]
 
-        candidates = candidates.head(final_top_k).copy()
-
         tone_col = TONE_TO_COLUMN.get(tone)
-        if tone_col and tone_col in candidates.columns:
-            candidates = candidates.sort_values(by=tone_col, ascending=False)
+        if tone_col and tone_col in candidates.columns and not candidates.empty:
+            relevance = candidates["match_score"] / candidates["match_score"].max()
+            tone_scores = pd.to_numeric(candidates[tone_col], errors="coerce").fillna(0).clip(0, 1)
+            candidates["ranking_score"] = 0.8 * relevance + 0.2 * tone_scores
+            candidates = candidates.sort_values("ranking_score", ascending=False, kind="stable")
 
-        return candidates.reset_index(drop=True)
+        return candidates.head(final_top_k).reset_index(drop=True)

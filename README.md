@@ -18,7 +18,7 @@ flowchart LR
 ## Key Features
 
 - **Hybrid Search (Reciprocal Rank Fusion):** Combines persistent **ChromaDB** (`HuggingFaceEmbeddings`) vector search with **BM25** lexical search so both conceptual descriptions and exact title/author queries rank accurately.
-- **Persistent Vector Store:** Caches embeddings in `.cache/chroma_books/` instead of re-embedding ~5,200 books on every startup.
+- **Persistent Vector Store:** Caches embeddings in `.cache/chroma_books/` using a dataset and model fingerprint. Changing either creates a new collection.
 - **Emotional Tone & Category Filtering:** Normalizes emotion scores (`joy`, `surprise`, `anger`, `fear`, `sadness`) and category labels, with minimum rating filtering.
 - **Interactive Gradio UI:** Includes search mode selection (`Hybrid`, `Semantic`, `Keyword`), rating slider, and one-click example queries.
 - **Automated Retrieval Evaluation:** Offline `Recall@K` and `MRR` benchmark (`eval_recommender.py`) and `pytest` suite.
@@ -40,7 +40,7 @@ pytest -v
 python eval_recommender.py --mode keyword --top-k 10
 ```
 
-**Observed offline benchmark (`keyword` mode):** `Recall@10: 1.00`, `MRR: 0.81`.
+**Observed offline benchmark (`keyword` mode):** `Recall@10: 1.00`, `MRR: 0.81` across four of five configured cases. This small title-heavy benchmark does not measure thematic relevance.
 
 ## Project Structure
 
@@ -49,3 +49,5 @@ python eval_recommender.py --mode keyword --top-k 10
 - `eval_recommender.py`: Offline `Recall@K` and `MRR` evaluation script.
 - `tests/test_recommender.py`: Automated `pytest` suite.
 - `index.ipynb`, `sentiment_analysis.ipynb`: Original data preparation and emotion-classification notebooks.
+
+Category and rating filters are applied before the candidate cutoff. Tone ranking combines normalized retrieval relevance with the selected emotion score using weights of 0.8 and 0.2.

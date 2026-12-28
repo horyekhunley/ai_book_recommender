@@ -29,7 +29,7 @@ def evaluate_recommender(
     present = set(recommender.books["isbn13"].tolist())
     active_cases = [c for c in eval_cases if c["expected_isbn"] in present]
     if not active_cases:
-        return {f"recall_at_{top_k}": 0.0, "mrr": 0.0, "cases": 0.0}
+        return {f"recall_at_{top_k}": 0.0, "mrr": 0.0, "cases": 0.0, "configured_cases": float(len(eval_cases))}
 
     hits = 0
     rr_sum = 0.0
@@ -45,6 +45,7 @@ def evaluate_recommender(
         f"recall_at_{top_k}": hits / n,
         "mrr": rr_sum / n,
         "cases": float(n),
+        "configured_cases": float(len(eval_cases)),
     }
 
 
@@ -59,7 +60,7 @@ def main() -> None:
     recommender = BookRecommender(books)
     metrics = evaluate_recommender(recommender, mode=args.mode, top_k=args.top_k)
     recall_key = f"recall_at_{args.top_k}"
-    print(f"Mode: {args.mode} | Cases: {int(metrics['cases'])}")
+    print(f"Mode: {args.mode} | Cases: {int(metrics['cases'])}/{int(metrics['configured_cases'])}")
     print(f"Recall@{args.top_k}: {metrics[recall_key]:.2f}")
     print(f"MRR:       {metrics['mrr']:.2f}")
 
